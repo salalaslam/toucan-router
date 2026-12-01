@@ -366,3 +366,36 @@ def test_cli_send_encodes_line_breaks_without_raw_newlines(send_environment, mon
     body = sent[0].model_dump(by_alias=True, exclude_none=True)
     assert body['textFormat'] == 'xml'
     assert body['text'] == expected
+
+
+BOB_AAD = '00000000-0000-0000-0000-0000000000aa'
+CAROL_AAD = '00000000-0000-0000-0000-0000000000bb'
+
+
+def add_members(*people):
+    from types import SimpleNamespace
+    from toucan_bot import store
+    with store.connect(config.db_path()) as con:
+        for member_id, aad, name in people:
+            store.remember_member(con, 'chat', SimpleNamespace(id=member_id, aad_object_id=aad, name=name))
+
+
+def test_cli_send_tags_people_written_as_plain_at_names(send_environment, monkeypatch):
+    # Typed "@Full Name" reached nobody in November 2026 (20 messages to one group).
+    add_members(('29:bob', BOB_AAD, 'Bob Example'), ('29:carol', CAROL_AAD, 'Carol  Sample'))
+    sent = capture_sends(monkeypatch)
+    text = '@Bob Example @Carol Sample From now on, please test on dev. Write to billing at bob dot example, @bob.'
+    assert cli.main(['send', '--conversation', 'chat', '--text', text]) == 0
+    body = sent[0].model_dump(by_alias=True, exclude_none=True)
+    assert body['text'].startswith('<p><at>Bob Example</at> <at>Carol  Sample</at> From now on')
+    assert 'bob dot example, <at>Bob Example</at>.' in body['text']
+    assert sorted(e['mentioned']['id'] for e in body['entities']) == ['29:bob', '29:carol']
+
+
+def test_a_first_name_two_members_share_is_left_alone(send_environment, monkeypatch):
+    add_members(('29:a', BOB_AAD, 'Dana One'), ('29:b', CAROL_AAD, 'Dana Two'))
+    sent = capture_sends(monkeypatch)
+    assert cli.main(['send', '--conversation', 'chat', '--text', '@Dana please retest; @Dana Two too']) == 0
+    body = sent[0].model_dump(by_alias=True, exclude_none=True)
+    assert body['text'] == '<p>@Dana please retest; <at>Dana Two</at> too</p>'
+
