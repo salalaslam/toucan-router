@@ -116,6 +116,29 @@ class App:
             self.record('delivery_discarded', row['thread'], row['request_id'], outbox=out, reason=reason.strip())
         return dict(outbox=out, request=row['request_id'], action='discard')
 
+    def resolve(self, out, arrived, reason, external_id=None):
+        """Settle an uncertain delivery after a person checked the chat. Arrived: the row becomes sent (with the
+        message ID if one was found). Not arrived: it becomes failed, so it can be retried or discarded. Sends
+        nothing and leaves the request alone; its thread can reply or close it again once nothing is uncertain."""
+        if not reason.strip():
+            raise ValidationError('--reason cannot be empty')
+        with self.transaction():
+            row = self.db.execute('SELECT o.state,o.external_id,o.request_id,r.thread FROM outbox o '
+                                  'LEFT JOIN requests r ON r.id=o.request_id WHERE o.id=?', (out,)).fetchone()
+            if row is None:
+                raise ValidationError(f'no outbox delivery {out}')
+            if row['state'] != 'uncertain':
+                raise Refused(f'outbox {out} is {row["state"]}; only an uncertain delivery can be resolved')
+            if arrived:
+                self.db.execute("UPDATE outbox SET state='sent',external_id=?,updated_at=? WHERE id=?",
+                                (external_id or row['external_id'], self.fx.now(), out))
+            else:
+                self.db.execute("UPDATE outbox SET state='failed',error=?,updated_at=? WHERE id=?",
+                                (f'did not arrive (checked by a person): {reason.strip()}', self.fx.now(), out))
+            self.record('delivery_resolved', row['thread'], row['request_id'], outbox=out, arrived=arrived,
+                        reason=reason.strip(), external_id=external_id)
+        return dict(outbox=out, request=row['request_id'], action='resolve', state='sent' if arrived else 'failed')
+
     def live_thread(self, key):
         thread = self.cfg['threads'][key]
         return sources.hook_file_thread(self.paths, thread['hook_file']) or thread.get('t3_thread')

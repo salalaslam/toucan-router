@@ -58,7 +58,7 @@ def pause_note(app, pause):
 def parser():
     p = argparse.ArgumentParser(prog='toucan')
     commands = p.add_subparsers(dest='command', required=True)
-    for name in ('check-config', 'sync', 'inbox', 'claim', 'release', 'done', 'reply', 'react', 'send', 'close', 'escalate', 'status', 'log', 'import-pending', 'wait', 'resume', 'answer', 'rotate', 'init', 'doctor', 'upload', 'forward', 'bounce', 'digest', 'retriage', 'pause', 'unpause', 'discard'):
+    for name in ('check-config', 'sync', 'inbox', 'claim', 'release', 'done', 'reply', 'react', 'send', 'close', 'escalate', 'status', 'log', 'import-pending', 'wait', 'resume', 'answer', 'rotate', 'init', 'doctor', 'upload', 'forward', 'bounce', 'digest', 'retriage', 'pause', 'unpause', 'discard', 'resolve'):
         sub = commands.add_parser(name)
         sub.add_argument('--json', action='store_true')
         if name in ('check-config', 'doctor'):
@@ -127,6 +127,15 @@ def parser():
                                'Only failed deliveries; the outbox row is kept. Sends nothing.')
             sub.add_argument('outbox', type=int, help='outbox ID from `toucan status`')
             sub.add_argument('--reason', required=True, help='why it must never be sent')
+        if name == 'resolve':
+            sub.description = ('Settle an uncertain delivery after checking the chat yourself. --arrived marks it sent; '
+                               '--not-arrived marks it failed, to retry or `toucan discard`. Sends nothing.')
+            sub.add_argument('outbox', type=int, help='outbox ID from `toucan status`')
+            outcome = sub.add_mutually_exclusive_group(required=True)
+            outcome.add_argument('--arrived', action='store_true', help='the message is in the chat')
+            outcome.add_argument('--not-arrived', action='store_true', help='the message is not in the chat')
+            sub.add_argument('--external-id', help="the message's ID in the chat, if you found it")
+            sub.add_argument('--reason', required=True, help='what you checked')
         if name == 'sync':
             sub.add_argument('--dry-run', action='store_true')
             sub.add_argument('--shadow', action='store_true', help='keep state but send no wake-ups or alerts')
@@ -443,6 +452,8 @@ def dispatch(args, app):
         return app.react(args.request, args.claim, args.emoji, message=args.message, remove=args.remove, thread=args.thread)
     if c == 'discard':
         return app.discard(args.outbox, args.reason)
+    if c == 'resolve':
+        return app.resolve(args.outbox, args.arrived, args.reason, args.external_id)
     if c in ('release', 'done', 'close'):
         app.transition(args.request, args.claim, c, getattr(args, 'note', getattr(args, 'reason', '')), args.thread)
         return dict(request=args.request, action=c)
