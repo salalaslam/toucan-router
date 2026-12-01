@@ -399,3 +399,48 @@ def test_a_first_name_two_members_share_is_left_alone(send_environment, monkeypa
     body = sent[0].model_dump(by_alias=True, exclude_none=True)
     assert body['text'] == '<p>@Dana please retest; <at>Dana Two</at> too</p>'
 
+
+def outgoing_check(tmp_path, monkeypatch, code, report):
+    """A configured check that records its arguments and answers with `code`."""
+    script = tmp_path / 'check'
+    script.write_text(f'#!/bin/sh\necho "$@" > {tmp_path}/args\ncat > {tmp_path}/text\necho "{report}"\nexit {code}\n')
+    script.chmod(0o755)
+    router = tmp_path / 'toucan.toml'
+    router.write_text(f'[settings]\noutgoing_check = "{script}"\n')
+    monkeypatch.setenv('TOUCAN_CONFIG', str(router))
+    return tmp_path
+
+
+def test_dry_run_prints_the_outgoing_check_and_fails_with_it(send_environment, monkeypatch, tmp_path, capsys):
+    add_members(('29:bob', BOB_AAD, 'Bob Example'))
+    seen = outgoing_check(tmp_path, monkeypatch, 1, 'outgoing-check: not sent; length: 1361 characters')
+    sent = capture_sends(monkeypatch)
+    assert cli.main(['send', '--conversation', 'chat', '--text', '@Bob here is everything', '--dry-run']) == 2
+    out = capsys.readouterr().out
+    assert out.startswith('would send to Project A: chat, tagging Bob Example\n') and 'length: 1361 characters' in out
+    assert (seen / 'args').read_text().split() == ['--channel', 'teams', '--teams-id', BOB_AAD]
+    assert (seen / 'text').read_text() == '<at>Bob Example</at> here is everything'
+    assert sent == []
+
+
+def test_send_refused_by_the_outgoing_check_sends_nothing(send_environment, monkeypatch, tmp_path, capsys):
+    outgoing_check(tmp_path, monkeypatch, 1, 'outgoing-check: not sent; leak: on the build box')
+    sent = capture_sends(monkeypatch)
+    assert cli.main(['send', '--conversation', 'chat', '--text', 'Tested on the build box.']) == 2
+    assert sent == [] and 'leak: on the build box' in capsys.readouterr().err
+
+
+def test_send_passed_by_the_outgoing_check_goes_out(send_environment, monkeypatch, tmp_path):
+    outgoing_check(tmp_path, monkeypatch, 0, 'outgoing-check: ok')
+    sent = capture_sends(monkeypatch)
+    assert cli.main(['send', '--conversation', 'chat', '--text', 'It is on the test site now.']) == 0
+    assert len(sent) == 1
+
+
+def test_a_configured_check_that_cannot_run_holds_the_message(send_environment, monkeypatch, tmp_path, capsys):
+    router = tmp_path / 'toucan.toml'
+    router.write_text(f'[settings]\noutgoing_check = "{tmp_path}/missing-check"\n')
+    monkeypatch.setenv('TOUCAN_CONFIG', str(router))
+    sent = capture_sends(monkeypatch)
+    assert cli.main(['send', '--conversation', 'chat', '--text', 'It is on the test site now.']) == 2
+    assert sent == [] and 'could not run' in capsys.readouterr().err
