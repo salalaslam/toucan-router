@@ -696,3 +696,69 @@ def test_discarded_standalone_send_leaves_status(world, monkeypatch, capsys):
     capsys.readouterr()
     assert main(['status', '--json'], effects=world.fx, paths=world.paths) == 0
     assert json.loads(capsys.readouterr().out)['outbox'] == []
+
+
+def uncertain_delivery(world, monkeypatch):
+    """A sent reply whose receipt never came back, as when Teams returns no message ID."""
+    monkeypatch.setenv('TOUCAN_CONFIG', str(world.config_path))
+    monkeypatch.setenv('TOUCAN_DB', str(world.db_path))
+    world.seed()
+    req = world.request()
+    claim = world.app.claim([req], 'project-a')
+    world.app.deliver(req, claim, text='Progress picture', keep_open=True)
+    out = world.app.rows('SELECT id FROM outbox')[0]['id']
+    world.app.db.execute("UPDATE outbox SET state='uncertain',external_id=NULL WHERE id=?", (out,))
+    world.app.db.commit()
+    return req, claim, out
+
+
+def test_resolve_arrived_marks_an_uncertain_delivery_sent(world, monkeypatch, capsys):
+    req, claim, out = uncertain_delivery(world, monkeypatch)
+    assert f'uncertain:{out}' in world.app.sync()['problems']
+    with pytest.raises(Refused, match='uncertain'):
+        world.app.deliver(req, claim, text='Second try', keep_open=True)
+    sends = len(world.sends)
+    assert main(['resolve', str(out), '--arrived', '--external-id', '1796030762794',
+                 '--reason', 'In the chat at 09:18; Bob replied', '--json'], effects=world.fx, paths=world.paths) == 0
+    assert json.loads(capsys.readouterr().out) == dict(outbox=out, request=req, action='resolve', state='sent')
+    [got] = world.app.rows('SELECT state,external_id FROM outbox')
+    assert got == {'state': 'sent', 'external_id': '1796030762794'}
+    assert f'uncertain:{out}' not in world.app.sync()['problems']
+    assert len(world.sends) == sends and world.app.get(req)['state'] == 'claimed'
+    [event] = world.app.rows("SELECT * FROM events WHERE kind='delivery_resolved'")
+    detail = json.loads(event['detail_json'])
+    assert event['request_id'] == req and detail['outbox'] == out and detail['arrived'] is True
+    # Nothing is uncertain any more, so the thread can reply on the request again.
+    world.app.deliver(req, claim, text='Second try', keep_open=True)
+
+
+def test_resolve_not_arrived_makes_it_failed_then_discardable(world, monkeypatch, capsys):
+    _, _, out = uncertain_delivery(world, monkeypatch)
+    assert main(['resolve', str(out), '--not-arrived', '--reason', 'Not in the chat; a later message covered it'],
+                effects=world.fx, paths=world.paths) == 0
+    capsys.readouterr()
+    [got] = world.app.rows('SELECT state,error FROM outbox')
+    assert got['state'] == 'failed' and 'later message covered it' in got['error']
+    problems = world.app.sync()['problems']
+    assert f'uncertain:{out}' not in problems and f'failed:{out}' in problems
+    assert main(['discard', str(out), '--reason', 'Covered by a later message'], effects=world.fx, paths=world.paths) == 0
+    assert f'failed:{out}' not in world.app.sync()['problems']
+
+
+def test_resolve_refuses_anything_but_an_uncertain_delivery(world, monkeypatch, capsys):
+    monkeypatch.setenv('TOUCAN_CONFIG', str(world.config_path))
+    monkeypatch.setenv('TOUCAN_DB', str(world.db_path))
+    world.seed()
+    req = world.request()
+    claim = world.app.claim([req], 'project-a')
+    world.app.deliver(req, claim, text='Answer', keep_open=True)
+    out = world.app.rows('SELECT id FROM outbox')[0]['id']
+    assert main(['resolve', str(out), '--arrived', '--reason', 'x'], effects=world.fx, paths=world.paths) == 3
+    assert 'only an uncertain delivery' in capsys.readouterr().err
+    assert main(['resolve', '999', '--arrived', '--reason', 'x'], effects=world.fx, paths=world.paths) == 2
+    world.app.db.execute("UPDATE outbox SET state='uncertain' WHERE id=?", (out,))
+    world.app.db.commit()
+    assert main(['resolve', str(out), '--arrived', '--reason', '  '], effects=world.fx, paths=world.paths) == 2
+    with pytest.raises(SystemExit):
+        main(['resolve', str(out), '--reason', 'neither'], effects=world.fx, paths=world.paths)
+    assert world.app.rows('SELECT state FROM outbox') == [{'state': 'uncertain'}]

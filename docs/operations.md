@@ -64,6 +64,7 @@ toucan send --route team-chat --thread project-a --text 'The test results are re
 toucan upload /tmp/proof.mp4 --title 'Fix walkthrough'
 toucan status
 toucan discard 17 --reason 'Request closed; the reply is out of date'   # a failed delivery that must never be retried
+toucan resolve 18 --arrived --reason 'In the chat at 09:18, and the customer replied to it'   # after checking an uncertain delivery
 toucan log --thread project-a --since 24h
 ```
 
@@ -488,8 +489,11 @@ stay visible in `status`, and are retried explicitly. When a failed send should 
 (the request was answered another way, or the text is out of date), `toucan discard OUTBOX
 --reason TEXT` gives up on it: the row stays with `discarded_at` and `discard_reason`, a
 `delivery_discarded` event is logged, `status` stops listing it and the alert recovers on the
-next sync. Only failed deliveries can be discarded; an uncertain one still needs a person to
-check whether it arrived. The `rate_per_hour` limit applies to
+next sync. Only failed deliveries can be discarded. An uncertain one needs a person to check
+the chat first, then `toucan resolve OUTBOX --arrived` (it becomes sent; add `--external-id`
+if you found the message's ID) or `--not-arrived` (it becomes failed, to retry or discard),
+always with `--reason` saying what was checked. A `delivery_resolved` event is logged, nothing
+is sent and the request is left as it is. The `rate_per_hour` limit applies to
 messages for other people and counts pending, sent, sending and uncertain attempts to that
 recipient from the last hour. Drafts and escalations to you are never held back.
 
