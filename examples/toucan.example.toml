@@ -21,6 +21,7 @@ ack_emoji = "eyes"   # Toucan reacts to new requests as they arrive (Teams post_
 # work_emoji = "eyes"   # the reaction changes to this once a thread claims the request (empty keeps ack_emoji)
 # done_emoji = "check"  # and to this after the final reply (empty keeps the working reaction)
 done_gate = "off"     # "enforce": a send that says done/fixed/ready/live needs a GitHub proof comment or "not checked yet"
+outgoing_check = ""   # a command that checks every message to someone else (stdin; exit 0 to send, 1 to refuse); toucan-bot runs it for Teams
 rotate_stall_minutes = 60    # alert if a handover started with `toucan rotate` has not finished by then
 # transcribe = "chatgpt-transcribe"   # voice notes become text before they reach a thread
 # thread_rules = """Standing rules printed to every owner thread with each inbox."""
