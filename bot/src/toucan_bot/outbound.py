@@ -1,7 +1,9 @@
 """Prepare what a bot message carries beyond plain text: tags and an inline image.
 
 Tags: `@[ENTRA_ID]` in the text becomes `<at>Display Name</at>` plus a mention entity, for
-people in the chat's stored roster only. Plain "@Name" text never notifies anyone.
+people in the chat's stored roster only. Plain "@Full Name", or "@First" when one member has
+that first name, is tagged the same way: Teams shows typed "@Name" text as text and notifies
+nobody.
 
 Images: Teams shows a base64 data URI attachment inline in personal and group chats. It accepts
 static PNG, JPEG and GIF up to 1024x1024 and does not play animations, so the image is
@@ -75,6 +77,7 @@ def tags(text: str, members) -> tuple[str, list[Mention]]:
     """
     roster = {(m['aad_id'] or '').lower(): m for m in members if m['aad_id']}
     found: dict[str, Mention] = {}
+    text = _plain_names(text, roster.values())
 
     def swap(match):
         aad = match.group(1).strip().lower()
@@ -87,6 +90,27 @@ def tags(text: str, members) -> tuple[str, list[Mention]]:
         return mention.text
 
     return TAG.sub(swap, text), list(found.values())
+
+
+def _norm(name: str) -> str:
+    return ' '.join(name.split()).casefold()
+
+
+def _plain_names(text: str, members) -> str:
+    """Turn "@Full Name" (or "@First" when only one member has that first name) into `@[ENTRA_ID]`."""
+    by_name, firsts = {}, {}
+    for m in members:
+        if m['name'] and m['name'].strip():
+            by_name[_norm(m['name'])] = m['aad_id']
+            firsts.setdefault(_norm(m['name']).split()[0], []).append(m['aad_id'])
+    for first, ids in firsts.items():
+        if len(set(ids)) == 1:
+            by_name.setdefault(first, ids[0])
+    if not by_name:
+        return text
+    alternatives = sorted((r'\s+'.join(map(re.escape, n.split())) for n in by_name), key=len, reverse=True)
+    pattern = re.compile(r'(?<![\w@\[<])@(' + '|'.join(alternatives) + r')(?![\w-])', re.IGNORECASE)
+    return pattern.sub(lambda match: f'@[{by_name[_norm(match.group(1))]}]', text)
 
 
 class ImageError(ValueError):

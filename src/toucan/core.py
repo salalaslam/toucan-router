@@ -10,7 +10,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from . import cards, donegate, ledger, router, sources, t3
+from . import cards, donegate, ledger, outgoing, router, sources, t3
 from .config import GROUP, PHONE, Refused, ValidationError, hook_warning, prefixed, reply_phone, timestamp, whatsapp_emoji
 from .effects import Effects, local_run
 from .storage import account_warning, event, insert, private_dir
@@ -1849,6 +1849,8 @@ class App:
                 people = ledger.addressed(self.cfg, recipient, raw or '', ledger.chat_people(self.cfg).get(recipient, ()))
             except Exception:
                 people = None  # the timeline falls back to reading the stored text
+        if kind == 'send' and 'asks_request' not in detail and 'outage_notice' not in detail:
+            outgoing.check(self, source, recipient, body)
         out = insert(self.db, 'outbox', attempt_id=str(uuid.uuid4()), request_id=req, kind=kind,
                      source=source, to_chat=recipient, text=body, file=str(file) if file else None,
                      state='pending', created_at=self.fx.now(), updated_at=self.fx.now(), quote_id=quote)

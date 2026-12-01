@@ -20,7 +20,7 @@ from email.utils import parsedate_to_datetime
 
 import httpx
 
-from . import config, names, outbound, store
+from . import config, names, outbound, precheck, store
 
 
 def _print(rows, as_json: bool, fmt) -> None:
@@ -312,13 +312,19 @@ def cmd_send(args) -> int:
     except outbound.TagError as e:
         print(f"toucan-bot: {e}", file=sys.stderr)
         return 2
+    ok, report = precheck.run(text, [m['aad_id'] for m in store.members(con, conv['id']) if m['aad_id']])
     if args.dry_run:
         chats = names.load_chats()
         print(f"would send to {names.label(chats[conv['id']]) if conv['id'] in chats else conv['name']}: {conv['id']}"
               + (f" with {image.name} ({image.width}x{image.height}, {len(image.data) // 1024} KB)" if image else "")
               + (f", quoting {', '.join(quotes)}" if quotes else "")
               + (f", tagging {', '.join(m.name for m in mentions)}" if mentions else ""))
-        return 0
+        if report:
+            print(report)
+        return 0 if ok else 2
+    if not ok:
+        print(f"toucan-bot: {report}", file=sys.stderr)
+        return 2
     if not text.strip() and image is None:
         print("toucan-bot: empty message", file=sys.stderr)
         return 2
@@ -370,7 +376,11 @@ def cmd_edit(args) -> int:
         except outbound.TagError as error:
             print(f"toucan-bot: {error}", file=sys.stderr)
             return 2
+        ok, report = precheck.run(text, [m['aad_id'] for m in store.members(con, conv['id']) if m['aad_id']])
 
+    if not ok and not args.dry_run:
+        print(f"toucan-bot: {report}", file=sys.stderr)
+        return 2
     quotes = tuple(args.quote or ())
     if not args.dry_run:
         try:
@@ -387,14 +397,14 @@ def cmd_edit(args) -> int:
     to = (names.label(chats[conv["id"]]) if conv["id"] in chats else conv["name"]) or conv["id"]
     tagged = [mention.name for mention in mentions]
     result = {"conversation_id": conv["id"], "to": to, "activity_id": args.activity,
-              "mentions": tagged, "quotes": quotes, "dry_run": args.dry_run}
+              "mentions": tagged, "quotes": quotes, "dry_run": args.dry_run, "check": report}
     description = f"{'would edit' if args.dry_run else 'edited'} message {args.activity} in {to}"
     if tagged:
         description += f", tagging {', '.join(tagged)}"
     if quotes:
         description += f", quoting {', '.join(quotes)}"
-    print(json.dumps(result) if args.json else description)
-    return 0
+    print(json.dumps(result) if args.json else description + (f"\n{report}" if report else ""))
+    return 0 if ok else 2
 
 
 def cmd_delete(args) -> int:
@@ -510,7 +520,7 @@ def main(argv=None) -> int:
     s.add_argument("--image", help="still PNG, JPEG, GIF or WebP to show inline; resized to fit 1024x1024")
     s.add_argument("--quote", metavar="MESSAGE_ID", action="append", type=_quote_id,
                    help="quote a Teams message from the destination chat (repeat for multiple messages)")
-    s.add_argument("--dry-run", action="store_true", help="print which chat it would go to, and send nothing")
+    s.add_argument("--dry-run", action="store_true", help="print which chat it would go to and the outgoing check's result, and send nothing")
     s.set_defaults(fn=cmd_send)
     e = sub.add_parser("edit", help="edit a message Toucan posted")
     to = e.add_mutually_exclusive_group(required=True)
