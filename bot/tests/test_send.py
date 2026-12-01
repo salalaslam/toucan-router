@@ -53,6 +53,37 @@ def test_send_gives_up_after_the_last_401(monkeypatch):
     assert len(calls) == len(cli.RETRY_401_DELAYS) + 1
 
 
+def image(tmp_path):
+    from PIL import Image
+    from toucan_bot import outbound
+    path = tmp_path / 'chart.png'
+    Image.new('RGB', (20, 20), 'navy').save(path)
+    return outbound.prepare(path)
+
+
+def send_image(tmp_path, caption):
+    return asyncio.run(cli._send(CREDS, "19:chat", "https://smba.example", caption, image(tmp_path)))
+
+
+def test_an_image_without_caption_is_one_activity(monkeypatch, tmp_path):
+    calls = fake_app(monkeypatch, [201])
+    assert send_image(tmp_path, '') == "activity-1" and calls == [201]
+
+
+def test_a_401_on_the_image_does_not_send_the_caption_again(monkeypatch, tmp_path):
+    calls = fake_app(monkeypatch, [201, 401, 201])
+    assert send_image(tmp_path, 'Progress so far') == "activity-1"
+    assert calls == [201, 401, 201]
+
+
+@pytest.mark.parametrize('statuses', [[201, 403], [201, *[401] * 4]])
+def test_an_image_lost_after_its_caption_is_uncertain_not_failed(monkeypatch, tmp_path, statuses):
+    calls = fake_app(monkeypatch, statuses)
+    with pytest.raises(cli.UncertainSend, match=r'caption was sent \(activity-1\).*send the image alone'):
+        send_image(tmp_path, 'Progress so far')
+    assert calls == statuses
+
+
 def test_send_does_not_retry_other_errors(monkeypatch):
     calls = fake_app(monkeypatch, [403])
     with pytest.raises(httpx.HTTPStatusError):
@@ -164,9 +195,10 @@ def test_cli_send_posts_a_resized_inline_image_with_caption(send_environment, mo
     Image.new('RGB', (2400, 1200), 'navy').save(path)
     sent = capture_sends(monkeypatch)
     assert cli.main(['send', '--conversation', 'chat', '--image', str(path), '--text', 'The new page']) == 0
-    body = sent[0].model_dump(by_alias=True, exclude_none=True)
-    assert body['text'] == '<p>The new page</p>'
-    [attachment] = body['attachments']
+    # Caption first, then the image on its own: Teams returns no ID for the two together.
+    caption, picture = (a.model_dump(by_alias=True, exclude_none=True) for a in sent)
+    assert caption['text'] == '<p>The new page</p>' and not caption.get('attachments')
+    [attachment] = picture['attachments']
     assert attachment['contentType'] == 'image/png'
     header, data = attachment['contentUrl'].split(',', 1)
     assert header == 'data:image/png;base64'
@@ -342,7 +374,9 @@ def test_cli_send_preserves_line_breaks_and_formatting(send_environment, monkeyp
         '<p><a href="https://example.com">Link</a> &amp; &lt;check&gt;</p>')
     assert body['entities'][0]['text'] == '<at>Alice &amp; Co</at>'
     assert body['entities'][0]['mentioned']['id'] == '29:alice'
-    assert bool(body.get('attachments')) == with_image
+    assert not body.get('attachments') and len(sent) == (2 if with_image else 1)
+    if with_image:
+        assert sent[1].model_dump(by_alias=True, exclude_none=True)['attachments']
 
 
 @pytest.mark.parametrize('text,expected', [

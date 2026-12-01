@@ -310,7 +310,10 @@ Matching ignores case; exact matches take precedence among group aliases only.
 The bot posts text and still images. `toucan-bot send --image PATH [--text CAPTION]` takes a
 PNG, JPEG, GIF or WebP, scales it to fit 1024x1024, re-encodes it under about 700 KB (JPEG
 when a PNG would be larger) and posts it inline as a base64 attachment, which needs no
-manifest change. Animated images are refused because Teams does not play them. `--dry-run`
+manifest change. A caption goes first as its own message and the image right after it, so
+Teams returns an ID for each; if the image fails after the caption is in, the send is
+reported uncertain rather than failed, so nothing retries the caption.
+Animated images are refused because Teams does not play them. `--dry-run`
 prints the prepared size. Through the router, `toucan reply --file` and `toucan send --file`
 on a `post_as_bot` route pass a still image to the bot and refuse other files; send those
 another way.

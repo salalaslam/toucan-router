@@ -113,9 +113,14 @@ def _activity(text: str, image: outbound.Prepared | None, mentions: list[outboun
 
 async def _send(creds: config.Credentials, conversation_id: str, service_url: str, text: str,
                 image: outbound.Prepared | None = None, mentions: list[outbound.Mention] = ()) -> str | None:
-    activity = _activity(text, image, mentions)
+    # Teams shows a captioned image as two messages and, since 24 Nov 2026, returns no activity ID
+    # for it, so every captioned image looked uncertain. The caption and the image go as two
+    # activities instead; each gets its ID, and the caption's ID stands for the message.
+    parts = [_activity(text, None, mentions), _activity('', image)] if image is not None and text.strip() \
+        else [_activity(text, image, mentions)]
+    ids = []
 
-    async def call(app):
+    async def post(app, activity):
         try:
             sent = await app.send(conversation_id, activity, service_url=service_url)
         except asyncio.CancelledError as error:
@@ -137,7 +142,20 @@ async def _send(creds: config.Credentials, conversation_id: str, service_url: st
             raise UncertainSend('Teams returned no activity ID; inspect the chat before retrying')
         return activity_id
 
-    return await _with_app(creds, "send", call)
+    async def call(app):
+        # A 401 retry resumes after the parts already sent, so the caption never goes twice.
+        for activity in parts[len(ids):]:
+            ids.append(await post(app, activity))
+        return ids[0]
+
+    try:
+        return await _with_app(creds, "send", call)
+    except Exception as error:
+        if not ids:
+            raise
+        # The caption is in the chat; a retry of the whole message would post it twice.
+        raise UncertainSend(f'the caption was sent ({ids[0]}) but the image may not have been ({error}); '
+                            'inspect the chat, and send the image alone if it is missing') from error
 
 
 async def _delete(creds: config.Credentials, conversation_id: str, service_url: str, activity_id: str) -> None:
