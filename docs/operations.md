@@ -42,6 +42,33 @@ This is not the same as `settings.pause_file`, which leaves routing on and tells
 to keep replies short and start no long work, or `toucan disable`, which stops the systemd
 units that `toucan enable` wrote.
 
+## Watching a route
+
+To stop acting on one project's chats but keep what is said in them, set the route's `mode` to
+`"watch"` (`toucan config set routes.NAME.mode watch`). Sync keeps reading its chats and stores
+every message, from everyone, as context. WhatsApp voice notes from anyone in those chats are
+transcribed when `settings.transcribe` is set. Nothing else happens: no requests, no wake-ups,
+nothing in `toucan inbox`, no reactions, no owner-reply closes, no escalations and no router
+calls. `toucan reply`, `toucan send`, `toucan react` and `toucan import-pending` refuse the route
+(exit 3), and the ledger leaves it out. `toucan status` lists watch routes under `watching`, with
+how many messages each stored in the last 24 hours.
+
+Read what was said with:
+
+```sh
+toucan messages --route NAME              # the last day, oldest first
+toucan messages --route NAME --since 7d --json
+```
+
+It prints time, sender and text, with media in brackets. It works for any route, and changes
+nothing.
+
+Switching the route back to `act` or `draft` never turns messages from the watched period into
+requests, including ones that reach the archive late: only messages sent after the last sync
+that watched can. A request that was already open when the route went to `watch` stays with its
+thread, but can't be replied to until the route acts again. Email routes can't watch: they only
+read mail from their requesters.
+
 ## The request lifecycle
 
 ```sh

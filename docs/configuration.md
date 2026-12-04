@@ -245,10 +245,10 @@ One entry per group of chats that belongs to one thread.
 | `label` | no | Human name for the route, used in the drafts Toucan sends you. |
 | `source` | yes | `whatsapp`, `teams` or `email`. |
 | `chats` | yes | WhatsApp JIDs, Teams chat IDs, or (for email) your receiving addresses. A chat may appear in only one route. |
-| `thread` | yes | Owner thread key. |
-| `mode` | yes | `act`: replies go out directly. `draft`: replies come to you on WhatsApp. Email routes must be `draft`. |
-| `requesters` | yes | Person keys whose messages become requests. Everyone else's messages are context only. |
-| `active_from` | yes | ISO 8601 time with a timezone. Earlier messages never become requests. |
+| `thread` | yes, except `watch` | Owner thread key. |
+| `mode` | yes | `act`: replies go out directly. `draft`: replies come to you on WhatsApp. `watch`: every message is stored as context and nothing is acted on: no requests, wakes, replies or reactions (see [operations](operations.md#watching-a-route)). Email routes must be `draft`. A `watch` route refuses `post_as_bot`, `reply_to`, `reply_via_whatsapp`, `owner_reply_closes`, `stage_reactions`, `quote_replies`, `router` and `send_threads`. |
+| `requesters` | yes, except `watch` | Person keys whose messages become requests. Everyone else's messages are context only. |
+| `active_from` | yes, except `watch` | ISO 8601 time with a timezone. Earlier messages never become requests. |
 | `post_as_bot` | no | Teams only. Post `act` replies in the chat as the Teams bot. |
 | `owner_reply_closes` | no | Teams only. If you answer in the chat before Toucan sends anything, the request closes as `owner replied`. A request with a promise, or whose message already had a reply sent for another part, stays open. |
 | `reply_via_whatsapp` | no | Teams `act` routes without `post_as_bot`. Send the reply to the asker's WhatsApp instead of drafting it to you. |

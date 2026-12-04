@@ -666,7 +666,7 @@ def expire(app, now, problems):
     for r in app.rows("SELECT * FROM requests WHERE state='held' ORDER BY id"):
         route = route_of(app.cfg, r['route'])
         if not is_live(route):
-            found = decision(0, 'released', [route['thread'] if route else r['thread']],
+            found = decision(0, 'released', [route and route['thread'] or r['thread']],
                              reason=f'router switched to {route["router"]}' if route else 'route removed')
         elif r['routing'] == 'pending' and now - r['held_at'] >= settings['router_hold_minutes'] * 60:
             found = decision(5, 'timeout', [fallback(app, route, r['id'])], reason='router timed out')

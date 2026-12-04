@@ -230,7 +230,7 @@ class App:
         return [owner, *(lid for lid, pn in mapping.items() if pn == owner)] if PHONE.fullmatch(owner) else []
 
     def transcribe(self, now, lookback):
-        """Download and transcribe voice notes from requesters and the owner. Runs before the sync
+        """Download and transcribe voice notes from requesters, everyone on a watch route, and the owner. Runs before the sync
         transaction because each note takes seconds; results are kept per message, so later syncs
         see the same text. Returns how many notes it tried."""
         command = shlex.split(self.settings['transcribe'])
@@ -240,12 +240,14 @@ class App:
             mapping = sources.lid_map(self.paths)
         except (OSError, sqlite3.Error):
             return 0
-        senders = {}
+        senders, everyone = {}, set()
         for route in self.cfg['routes']:
             if route['source'] == 'whatsapp':
                 ids = {mapping.get(i, i) for p in route['requesters'] for i in self.cfg['people'][p].get('whatsapp', [])}
                 for chat in route['chats']:
                     senders.setdefault(chat, set()).update(ids)
+                    if route['mode'] == 'watch':
+                        everyone.add(chat)
         for chat in self.owner_chats(mapping):
             senders.setdefault(chat, set()).add(self.settings['owner_whatsapp'])
         try:
@@ -256,7 +258,7 @@ class App:
         for note in notes:
             if tried >= VOICE_PER_SYNC or self.fx.now() - now > VOICE_BUDGET:
                 break
-            if mapping.get(note['sender_jid'], note['sender_jid']) not in senders[note['chat_jid']]:
+            if note['chat_jid'] not in everyone and mapping.get(note['sender_jid'], note['sender_jid']) not in senders[note['chat_jid']]:
                 continue
             key = note['chat_jid'], note['msg_id']
             row = self.db.execute('SELECT * FROM transcripts WHERE chat=? AND msg_id=?', key).fetchone()
@@ -429,6 +431,8 @@ class App:
                     continue  # do not consume unresolved messages while identity data is locked
                 seed_key = 'seed:' + route['name']
                 seeded = self.db.execute('SELECT value FROM meta WHERE key=?', (seed_key,)).fetchone()
+                # A watch route stores every message as context and acts on none of them.
+                watch = route['mode'] == 'watch'
                 cutoff = max(float(seeded['value']) if seeded else now, route['active_ts'])
                 try:
                     batch = []
@@ -475,9 +479,9 @@ class App:
                         continue  # a pass or losing answer must not become a routed request; nor a message deleted unseen
                     m['sender_key'] = ('toucan' if m['source'] == 'whatsapp' and m['is_owner'] else
                                        sources.person_for(self.cfg, m['source'], m['sender_raw'], mapping))
-                    if not m['is_owner'] and not m['sender_key'] and (m['sender_raw'] or '').endswith('@lid'):
+                    if not watch and not m['is_owner'] and not m['sender_key'] and (m['sender_raw'] or '').endswith('@lid'):
                         problems['identity:' + m['sender_raw']] = 'Unresolved WhatsApp sender; stored as context only'
-                    asks = seeded and not m['deleted'] and m['ts'] != 0 and m['ts'] >= cutoff and not m['is_owner'] and m['sender_key'] in route['requesters']
+                    asks = not watch and seeded and not m['deleted'] and m['ts'] != 0 and m['ts'] >= cutoff and not m['is_owner'] and m['sender_key'] in route['requesters']
                     if m['source'] == 'whatsapp' and not self.voice(m, m['chat'], m['msg_id']) and asks and not old:
                         unstored.add((mapping.get(m['chat'], m['chat']), m['sender_key']))
                         continue  # a voice note becomes a request once transcribe() has its text
@@ -509,11 +513,12 @@ class App:
                                 m['id'] = old['id']
                                 self.new_request(m, route, mapping, report, route_result)
                             self.db.execute('UPDATE messages SET deferred_cutoff=NULL WHERE id=?', (old['id'],))
-                        if changed:
+                        # A request left from before the route was switched to watch is not woken again.
+                        if changed and not watch:
                             for req in self.message_requests(old['id']):
                                 self.db.execute('UPDATE requests SET source_changed=1,change_pending=1,wakes=0,last_wake_at=NULL WHERE id=?', (req['id'],))
                                 self.record('source_changed', req['thread'], req['id'], deleted=bool(m['deleted']))
-                        elif ready:
+                        elif ready and not watch:
                             # A screenshot finished downloading: tell `toucan wait` and the inbox once,
                             # without calling it an edit or giving the request a fresh wake budget.
                             for req in self.message_requests(old['id']):
@@ -522,7 +527,7 @@ class App:
                     else:
                         # Only incomplete Teams observations after seeding can be promoted.
                         # Seed context and known non-requesters remain context permanently.
-                        deferred = (cutoff if seeded and m['source'] == 'teams' and not m['is_owner'] and
+                        deferred = (cutoff if not watch and seeded and m['source'] == 'teams' and not m['is_owner'] and
                                     (not m['ts'] or not m['sender_raw']) and
                                     (not m['sender_raw'] or m['sender_key'] in route['requesters']) else None)
                         m['id'] = insert(self.db, 'messages', **m, route=route['name'], first_seen=now, last_seen=now,
@@ -535,6 +540,10 @@ class App:
                 if not seeded:
                     insert(self.db, 'meta', key=seed_key, value=str(now))
                     self.record('route_seeded', route['thread'], route=route['name'], count=len(batch))
+                elif watch:
+                    # The seed moves with each watching sync, so a route switched back to act or draft
+                    # treats everything read while watching as seed context, never as requests.
+                    self.db.execute('UPDATE meta SET value=? WHERE key=?', (str(now), seed_key))
             # On an owner_reply_closes route, the owner answering in the chat before Toucan sends anything stands Toucan down.
             # Toucan has replied to a message once any of its requests (the parts of a split) has a send, and a
             # request holding a promise is never stood down: its acknowledgement may have gone out with another part.
@@ -1442,6 +1451,8 @@ class App:
         with self.transaction():
             row = self.get(req, claim, thread)
             route = next((r for r in self.cfg['routes'] if r['name'] == row['route']), {})
+            if route.get('mode') == 'watch':
+                raise Refused(f'route {route["name"]} is in watch mode: Toucan only reads its chats')
             if not (row['reply_source'] == 'teams' and row['mode'] == 'act' and route.get('post_as_bot')):
                 raise Refused('react requires a Teams act route with post_as_bot enabled')
             own = self.db.execute('SELECT msg_id FROM messages WHERE id=?', (row['message_id'],)).fetchone()['msg_id']
@@ -1643,6 +1654,8 @@ class App:
         route = next((r for r in self.cfg['routes'] if r['name'] == route_name), None)
         if not route:
             raise ValidationError('unknown route')
+        if route['mode'] == 'watch':
+            raise Refused(f'route {route_name} is in watch mode: Toucan only reads its chats and sends nothing there')
         if thread != route['thread'] and thread not in route.get('send_threads', []):
             raise Refused('send requires the route owner thread or a thread in its send_threads')
         if route.get('reply_to'):
@@ -1676,6 +1689,8 @@ class App:
             row = self.get(req, claim, thread)
             message = dict(self.db.execute('SELECT * FROM messages WHERE id=?', (row['message_id'],)).fetchone())
             route = next((r for r in self.cfg['routes'] if r['name'] == row['route']), {})
+            if route.get('mode') == 'watch' and not escalation:
+                raise Refused(f'route {route["name"]} is in watch mode: Toucan only reads its chats and sends nothing there')
             # On a post_as_bot route an act-mode Teams reply is posted in the chat as the Toucan bot.
             # WhatsApp delivery requires an explicit route opt-in.
             as_bot = row['reply_source'] == 'teams' and row['mode'] == 'act' and route.get('post_as_bot') and not escalation
@@ -2051,7 +2066,7 @@ class App:
         if thread not in self.cfg['threads']:
             raise ValidationError('unknown thread')
         # Chats this thread owns, plus those of requests handed to it while their owner was rate-limited.
-        routes = ({r['name'] for r in self.cfg['routes'] if r['thread'] == thread} |
+        routes = ({r['name'] for r in self.cfg['routes'] if r['thread'] == thread and r['mode'] != 'watch'} |
                   {r['route'] for r in self.rows("SELECT DISTINCT route FROM requests WHERE thread=? AND state!='closed'", (thread,))})
         marks = ','.join('?' for _ in routes) or 'NULL'
         with self.transaction():
@@ -2078,10 +2093,36 @@ class App:
             self.record('inbox', thread, count=len(messages))
         return messages
 
+    def stored_messages(self, route_name, since):
+        """Messages stored for a route since `since`, oldest first, each with who sent it and its media.
+        Read-only: works for any route, including one no longer in the config."""
+        if (route_name not in {r['name'] for r in self.cfg['routes']} and
+                not self.db.execute('SELECT 1 FROM messages WHERE route=? LIMIT 1', (route_name,)).fetchone()):
+            raise ValidationError('unknown route')
+        people = self.cfg['people']
+        found = []
+        for m in self.rows('SELECT * FROM messages WHERE route=? AND COALESCE(NULLIF(ts,0),first_seen)>=? '
+                           'ORDER BY COALESCE(NULLIF(ts,0),first_seen),id', (route_name, since)):
+            media = []
+            for a in json.loads(m['attachments_json'] or '[]'):
+                kind = a.get('media_type') or a.get('contentType') or 'file'
+                name = a.get('filename') or a.get('name')
+                media.append(dict(kind=kind, **({'name': name} if name else {}),
+                                  **({'path': a['local_path']} if a.get('local_path') else {})))
+            sender = ('toucan' if m['sender_key'] == 'toucan' else
+                      people.get(m['sender_key'], {}).get('name') or m['sender_name'] or m['sender_raw'] or 'unknown')
+            ts = m['ts'] or m['first_seen']
+            found.append(dict(id=m['id'], time=self.local(ts), ts=ts, source=m['source'], chat=m['chat'], sender=sender,
+                              sender_key=m['sender_key'], owner=bool(m['is_owner']), text=m['text'] or '', media=media,
+                              edited=bool(m['edited']), deleted=bool(m['deleted'])))
+        return found
+
     def import_pending(self, route_name, since):
         route = next((r for r in self.cfg['routes'] if r['name'] == route_name), None)
         if not route:
             raise ValidationError('unknown route')
+        if route['mode'] == 'watch':
+            raise Refused(f'route {route_name} is in watch mode: its messages are context only')
         # Import reads the archives directly, including before active_from and lookback.
         mapping = sources.lid_map(self.paths) if route['source'] == 'whatsapp' else {}
         chats = [route['chats']] if route['source'] == 'email' else route['chats']

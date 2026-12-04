@@ -171,7 +171,7 @@ def add(path, kind, key, entry, replace=False, now=None):
     if kind == 'route':
         entry['name'] = key
         if 'active_from' not in entry:
-            entry['active_from'] = old['active_from'] if old else datetime.fromtimestamp(now, ZoneInfo(config.load(path)['settings']['timezone'])).isoformat()
+            entry['active_from'] = (old or {}).get('active_from') or datetime.fromtimestamp(now, ZoneInfo(config.load(path)['settings']['timezone'])).isoformat()
     if old is not None and old != entry and not replace:
         raise config.Refused('entry already exists with different values; use --replace')
     if kind == 'route':
@@ -188,8 +188,8 @@ def remove(path, kind, key):
     raw = read(path)
     refs = []
     for route in raw.get('routes', []):
-        if (kind == 'person' and (key in route['requesters'] or route.get('reply_to') == key) or
-                kind == 'thread' and route['thread'] == key):
+        if (kind == 'person' and (key in route.get('requesters', []) or route.get('reply_to') == key) or
+                kind == 'thread' and route.get('thread') == key):
             refs.append('routes.' + route['name'])
     if kind == 'thread':
         refs += ['threads.' + k + '.fallback' for k, t in raw.get('threads', {}).items() if t.get('fallback') == key]
