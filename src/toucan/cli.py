@@ -58,7 +58,7 @@ def pause_note(app, pause):
 def parser():
     p = argparse.ArgumentParser(prog='toucan')
     commands = p.add_subparsers(dest='command', required=True)
-    for name in ('check-config', 'sync', 'inbox', 'claim', 'release', 'done', 'reply', 'react', 'send', 'close', 'escalate', 'status', 'log', 'import-pending', 'wait', 'resume', 'answer', 'rotate', 'init', 'doctor', 'upload', 'forward', 'bounce', 'digest', 'retriage', 'pause', 'unpause', 'discard', 'resolve'):
+    for name in ('check-config', 'sync', 'inbox', 'claim', 'release', 'done', 'reply', 'react', 'send', 'close', 'escalate', 'status', 'log', 'import-pending', 'wait', 'resume', 'answer', 'rotate', 'init', 'doctor', 'upload', 'forward', 'bounce', 'digest', 'retriage', 'pause', 'unpause', 'discard', 'resolve', 'messages'):
         sub = commands.add_parser(name)
         sub.add_argument('--json', action='store_true')
         if name in ('check-config', 'doctor'):
@@ -175,6 +175,10 @@ def parser():
         if name == 'import-pending':
             sub.add_argument('--route', required=True)
             sub.add_argument('--since', required=True)
+        if name == 'messages':
+            sub.description = "Print a route's stored messages, oldest first. Read-only; sends and changes nothing."
+            sub.add_argument('--route', required=True)
+            sub.add_argument('--since', default='1d', help='ISO time, or 30m, 2h, 1d ago')
     def options(sub):
         sub.add_argument('--json', action='store_true')
         sub.add_argument('--show-ids', action='store_true')
@@ -236,10 +240,11 @@ def parser():
                              help='short-turn thread that hands work to delegates: inbox stops asking for `toucan wait`')
         else:
             sub.add_argument('--source', required=True, choices=('whatsapp', 'teams', 'email'))
-            for flag in ('chat', 'requester'):
-                sub.add_argument('--' + flag, required=True, action='append')
-            sub.add_argument('--thread', required=True)
-            sub.add_argument('--mode', required=True, choices=('draft', 'act'))
+            sub.add_argument('--chat', required=True, action='append')
+            sub.add_argument('--requester', action='append', help='required unless --mode watch')
+            sub.add_argument('--thread', help='required unless --mode watch')
+            sub.add_argument('--mode', required=True, choices=('draft', 'act', 'watch'),
+                             help='watch: store every message as context and never act on any')
             sub.add_argument('--router', help='off (default), shadow (log which thread the router would pick) or live (route)')
             for flag in ('label', 'reply-to', 'reply-prefix', 'active-from'):
                 sub.add_argument('--' + flag)
@@ -497,6 +502,17 @@ def dispatch(args, app):
         return app.retriage()
     if c == 'import-pending':
         return dict(created=app.import_pending(args.route, timestamp(args.since)))
+    if c == 'messages':
+        found = app.stored_messages(args.route, moment(args.since, app.fx.now(), -1))
+        if args.json:
+            return found
+        blocks = []
+        for m in found:
+            flags = ''.join(f' ({k})' for k in ('edited', 'deleted') if m[k])
+            body = '\n'.join([m['text']] * bool(m['text']) + ['[' + ' '.join(str(v) for v in a.values()) + ']' for a in m['media']])
+            # Prefix each line, so message text cannot pass for another message's header.
+            blocks.append(f'{m["time"]}  {m["sender"]}{flags}\n' + '\n'.join('| ' + line for line in body.splitlines() or ['']))
+        return '\n'.join(blocks) or 'No stored messages in that window.'
     if c == 'status':
         return dict(paused=app.routing_pause(app.fx.now()),
                     router=router.health(app.db, app.cfg, app.fx.now()) if router.routes(app.cfg) else None,
@@ -509,6 +525,11 @@ def dispatch(args, app):
                                       "WHERE state IN ('new','held','claimed','done') AND promise IS NOT NULL"),
                     last_sync=app.rows("SELECT value FROM meta WHERE key='last_sync'"),
                     threads={key: app.thread_status(key) for key in app.cfg['threads']},
+                    # Muted routes: their chats are read and stored, and nothing on them is acted on.
+                    watching=[dict(route=r['name'], label=r.get('label', ''), source=r['source'],
+                                   messages_24h=app.db.execute('SELECT count(*) FROM messages WHERE route=? AND first_seen>=?',
+                                                               (r['name'], app.fx.now() - 86400)).fetchone()[0])
+                              for r in app.cfg['routes'] if r['mode'] == 'watch'],
                     waiters={key: app.waiter_running(key) for key in app.cfg['threads']})
     if c == 'log':
         since = moment(args.since, app.fx.now(), -1)
@@ -612,7 +633,7 @@ def agent_command(args, effects, paths):
         if args.kind == 'thread':
             entry['hook_file'] = str(agentsetup.hooks_dir() / (configedit.key_name(args.key) + '.hook'))
         if args.kind == 'route':
-            entry.update(chats=args.chat, requesters=args.requester)
+            entry.update(chats=args.chat, requesters=args.requester or [])
         return configedit.add(path, args.kind, args.key, entry, args.replace, effects.now())
     if c == 'enable':
         return services.enable(path, effects, paths, args.dry_run)

@@ -74,6 +74,7 @@ active_from = "2026-10-17T00:00:00+00:00"
 # router = "shadow"   # log which thread the router would pick; routing stays as it is ("live" routes for real)
 # photo_burst_seconds = 30   # a photo with no caption sent this soon after a request joins it
 # stage_reactions = true     # react 👀 on arrival and done_emoji (e.g. "check" for ✅) after the reply
+# mode = "watch" instead keeps storing every message as context and acts on none of them
 
 # [projects.project-a]
 # name = "Project A"

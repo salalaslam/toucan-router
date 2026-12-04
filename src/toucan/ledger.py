@@ -149,7 +149,7 @@ def addressed(cfg, chat, text, route_people=()):
 
 def chat_people(cfg):
     """chat -> requesters of the route that holds it."""
-    return {chat: r['requesters'] for r in cfg['routes'] for chat in r['chats']}
+    return {chat: r['requesters'] for r in cfg['routes'] if r['mode'] != 'watch' for chat in r['chats']}
 
 
 def timeline(app, key, since, until=None, github=True):
@@ -167,7 +167,7 @@ def timeline(app, key, since, until=None, github=True):
             items.append(item(ledger, row['created_at'], 'teams' if row['source'] == 'teams-bot' else row['source'], 'out',
                               who, row['to_chat'], row['text'], ref=f'outbox:{row["id"]}'))
     marks = ','.join('?' for _ in members) or 'NULL'
-    owned = [r['name'] for r in cfg['routes'] if r['thread'] == thread]
+    owned = [r['name'] for r in cfg['routes'] if r['thread'] == thread and r['mode'] != 'watch']
     route_marks = ','.join('?' for _ in owned) or 'NULL'
     # A message is this project's if one of its requests is with the thread, or it has none and its chat is the thread's.
     # A photo that joined a request (request_messages) goes with that request.

@@ -17,6 +17,9 @@ DEFAULTS = dict(rewake_minutes=15, wake_gap_minutes=2, max_wakes=3, claimed_stal
                 router_general_thread='', router_commands=(), router_timeout_seconds=60, router_history=20,
                 router_budget_seconds=90, router_hold_minutes=5, router_ask_minutes=15, max_bounces=2, thread_rules='', pause_file='', ack_emoji='eyes', work_emoji='', done_emoji='', done_gate='off', outage_notice_minutes=0)
 ROUTER_MODES = ('off', 'shadow', 'live')
+# A watch route only reads and stores its chats. These options only matter when Toucan acts on them.
+ACTING_KEYS = ('post_as_bot', 'reply_to', 'reply_via_whatsapp', 'owner_reply_closes', 'stage_reactions', 'quote_replies',
+               'router', 'send_threads')
 ROUTER_BUDGET_MAX = 180  # seconds; keeps a sync well inside the timer unit's 5-minute timeout
 PHONE = re.compile(r'^\d+@s\.whatsapp\.net$')
 JID = re.compile(r'^\d+@(s\.whatsapp\.net|lid|g\.us)$')
@@ -243,8 +246,19 @@ def validate(cfg):
         if not isinstance(name, str) or not name or name in names:
             raise ValidationError('route names must be present and unique')
         names.add(name)
-        if route.get('source') not in ('whatsapp', 'teams', 'email') or route.get('mode') not in ('act', 'draft'):
+        if route.get('source') not in ('whatsapp', 'teams', 'email') or route.get('mode') not in ('act', 'draft', 'watch'):
             raise ValidationError(f'route {name}: source and mode must be explicitly supported')
+        watch = route['mode'] == 'watch'
+        if watch:
+            if route['source'] == 'email':
+                raise ValidationError(f'route {name}: watch mode is for WhatsApp and Teams routes; '
+                                      'email routes only read mail from their requesters')
+            acting = [k for k in ACTING_KEYS if route.get(k) not in (None, False, 'off', [])]
+            if acting:
+                raise ValidationError(f'route {name}: {", ".join(acting)} only apply when Toucan acts; '
+                                      'a watch route only reads its chats')
+            route.setdefault('requesters', [])
+            route.setdefault('thread', None)
         if route['source'] == 'email':
             if route['mode'] != 'draft':
                 raise ValidationError(f'route {name}: email is read-only, Toucan never sends email')
@@ -252,14 +266,14 @@ def validate(cfg):
                 raise ValidationError(f'route {name}: reply delivery options are invalid on email routes')
         if 'reply_via_whatsapp' in route and (type(route['reply_via_whatsapp']) is not bool or route['source'] != 'teams' or route['mode'] != 'act'):
             raise ValidationError(f'route {name}: reply_via_whatsapp is only valid on Teams act routes and must be a boolean')
-        if not isinstance(route.get('thread'), str) or route['thread'] not in threads:
+        if not (watch and route['thread'] is None) and (not isinstance(route.get('thread'), str) or route['thread'] not in threads):
             raise ValidationError(f'route {name}: unknown thread')
         router = route.setdefault('router', 'off')
         if router not in ROUTER_MODES:
             raise ValidationError(f'route {name}: router must be "off", "shadow" or "live"')
         if router != 'off' and not general:
             raise ValidationError(f'route {name}: router needs settings.router_general_thread, the thread for off-topic requests')
-        if not isinstance(route.get('requesters'), list) or not route['requesters']:
+        if not isinstance(route.get('requesters'), list) or not (route['requesters'] or watch):
             raise ValidationError(f'route {name}: requesters required')
         if any(not isinstance(p, str) or p not in people for p in route['requesters']):
             raise ValidationError(f'route {name}: unknown person')
@@ -304,7 +318,8 @@ def validate(cfg):
         extra = route.get('send_threads', [])
         if not isinstance(extra, list) or any(not isinstance(t, str) or t not in threads or t == route['thread'] for t in extra):
             raise ValidationError(f'route {name}: send_threads must list other configured threads')
-        route['active_ts'] = timestamp(route.get('active_from'))
+        # A watch route never makes requests, so it needs no start time.
+        route['active_ts'] = 0.0 if watch and 'active_from' not in route else timestamp(route.get('active_from'))
     return cfg
 
 
