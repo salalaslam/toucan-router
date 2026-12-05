@@ -4,6 +4,37 @@ How Toucan behaves day to day, and how to recover when something goes wrong. Eve
 supports `--json`. Exit codes are 0 for success, 1 for an operational failure, 2 for a
 validation or usage error, and 3 for a refusal.
 
+## What Toucan writes on your machine
+
+Every file and unit Toucan and its two optional packages write, and when. Paths are the
+defaults; the variable in brackets moves them. Folders are created with mode 700 and files
+with mode 600. Toucan never writes Claude Code, Codex or T3 settings, your shell profile or
+anything outside these paths.
+
+| When | What it writes | How to undo |
+|---|---|---|
+| `toucan init` | `~/.config/toucan/toucan.toml` (`TOUCAN_CONFIG`, or `XDG_CONFIG_HOME`) | Delete the file |
+| Any config change (`add`, `remove`, `config set`, `enable`) | Rewrites `toucan.toml` in place, through a symlink to the file it points at, and keeps the previous version as `toucan.toml.bak` next to it | Copy the `.bak` back |
+| `toucan hook set KEY` | `~/.config/toucan/hooks/KEY.hook` (`XDG_CONFIG_HOME`), holding the thread's webhook URL | Delete the file |
+| The first command that opens state, usually `toucan sync` | `~/.local/state/toucan/toucan.db` with its `-wal` and `-shm` files (`TOUCAN_DB`): copies of routed messages, requests, deliveries and the event log | Delete the folder; see [Data and retention](#data-and-retention) |
+| `toucan sync`, for a voice note to transcribe | `~/.local/state/toucan/media/`, next to the database | Delete the folder |
+| A daily usage event, only after the operator said yes | `~/.local/state/toucan/telemetry.json`: a random install ID and the next send time ([telemetry](telemetry.md)) | `toucan telemetry off`, then delete the file |
+| `toucan enable` | `toucan-sync.service` and `toucan-sync.timer` in `~/.config/systemd/user/` (`XDG_CONFIG_HOME`), plus `wacli-sync.service` if WhatsApp is routed and no wacli sync runs, and `toucan-bot.service` if a route uses Teams. Runs `systemctl --user daemon-reload` and `enable --now`, and records the unit names in `toucan.toml` | `toucan disable` stops them; it leaves the unit files, so delete them after |
+| `toucan-bot` first start, and its setup page | `setup-token`, the secret part of the setup link, then `credentials.json` (the Azure Bot's ID and secret) when you save the setup page, both in `~/.config/toucan-bot/` (`TOUCAN_BOT_CONFIG_DIR`). You write `config.toml` in the same folder yourself | `toucan-bot reset` deletes the ID and secret; delete the folder for the rest |
+| `toucan-bot` running | `~/.local/state/toucan-bot/bot.db` with `-wal` and `-shm` (`TOUCAN_BOT_STATE_DIR`), `toucan-teams-app.zip`, and inline Teams images in `media/`, deleted after `media_retention_days` (30 by default) | Stop the bot, then delete the folder |
+| `toucan-upload-loom login` | `~/.config/toucan/loom/oauth.json` and `auth.lock` | Delete the folder |
+| `toucan-sheets auth` | `~/.config/toucan/sheets/token.json` and `token.lock` (`TOUCAN_SHEETS_DIR`). You put `client.json` in the same folder yourself | Delete the folder |
+
+Two things live outside these paths. The webhook task an owner thread creates with T3's
+`schedule_task` is stored by T3; delete it in T3. An alert URL file such as
+`~/.config/toucan/alert-url` is one you write ([alerts](setup-alerts.md)); Toucan only reads it.
+
+Toucan opens these read-only and never writes to them: wacli's store in
+`~/.local/state/wacli` (`wacli.db`, `session.db`, `HEARTBEAT`), the bot's `bot.db` when the
+router reads Teams messages, T3's database at `~/.t3/userdata/statev2.sqlite`, and the
+notmuch index, through the `notmuch` command. Sending runs `wacli` and `toucan-bot` as
+commands; they write their own state.
+
 ## Running on a timer
 
 ```sh
