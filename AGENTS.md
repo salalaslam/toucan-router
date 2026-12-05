@@ -223,7 +223,9 @@ scripts/check-private  release gate against a private denylist
   require consent in each chat. Check chat-RSC tenant policy, not personal-scope RSC.
 - Source databases are opened read-only. Delivery records commit before wacli or the bot is
   called. An interrupted send becomes `uncertain` and is never retried automatically.
-- When behaviour changes, update the matching page in `docs/` in the same change. Hatch's
+- When behaviour changes, update the matching page in `docs/` in the same change. A new file
+  or unit the code writes needs a row in "What Toucan writes on your machine" in
+  `docs/operations.md`; `tests/test_footprint.py` fails until it has one. Hatch's
   wheel `force-include` copies `docs/` and this file into `toucan/data/`; do not maintain
   separate source copies under `src/toucan/data`.
 

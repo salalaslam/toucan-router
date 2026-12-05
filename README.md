@@ -93,6 +93,7 @@ Running it:
 
 - [Configuration: every key](docs/configuration.md)
 - [Operations: the request lifecycle, rotation, escalations, recovery](docs/operations.md)
+- [What Toucan writes on your machine, and how to undo it](docs/operations.md#what-toucan-writes-on-your-machine)
 - [Telemetry: the one anonymous event a day, and how to turn it off](docs/telemetry.md)
 - [Architecture: how the pieces fit](docs/architecture.md)
 
